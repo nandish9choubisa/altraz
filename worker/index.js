@@ -22,7 +22,11 @@ async function handleGroq(request, env) {
 
   let input;
   try {
-    input = await request.json();
+    const raw = await request.text();
+    if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) {
+      return json({ error: "Request is too large" }, 413);
+    }
+    input = JSON.parse(raw);
   } catch {
     return json({ error: "Invalid JSON body" }, 400);
   }
