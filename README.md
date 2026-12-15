@@ -45,6 +45,8 @@ The app uses a same-origin Worker proxy for Groq and Currents, so provider crede
 
    `CURRENTS_API_KEY` is optional. Without it, AI analysis still works but the additional Currents news lookup is skipped.
 
+Before deploying this proxy version, remove any old `VITE_GROQ_KEYS` and `VITE_CURRENTS_KEY` values from the Cloudflare build environment. Also leave `VITE_DIRECT_GROQ` and `VITE_DIRECT_CURRENTS` unset or false in production. Vite exposes `VITE_*` values to browser code, even when the app does not use the direct-provider path at runtime.
+
 3. Build and deploy the app and Worker together:
 
    ```bash
