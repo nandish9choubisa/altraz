@@ -16,7 +16,7 @@ import {
   ChevronDown, Clock, ExternalLink, Eye, FileText, Globe2, Heart, Info,
   Link2, Menu, MessageCircle, Newspaper, Play, Radar, RotateCcw, Search,
   Settings, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, Sparkles, Star,
-  Target, Users, X, Youtube, Zap,
+  Target, Users, X, Youtube, Zap, Copy, Share2, Mic, MicOff,
 } from "lucide-react";
 
 /* ============================================================ 1. CONFIG === */
@@ -273,9 +273,9 @@ async function checkLink(url) {
   };
 }
 
-async function checkForward(text) {
+async function checkForward(text, language = "English") {
   const r = await aiJson(jsonPrompt(
-    `You are a fact-checker specialising in WhatsApp forwards and viral messages. The user received:\n"${text}"\nCheck its claims against fact-checkers, hoax databases and community discussion.`,
+    `You are a careful fact-checker specialising in forwarded messages. The user received:\n"${text}"\nCheck the claims using available evidence. Do not invent sources or imply that you opened a link you could not access. If evidence is insufficient, use Unverified. Separate factual accuracy from whether media is AI-generated. Explain the result in ${language}.`,
     `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Hoax","credibility_score":0-100,"title":"the main claim in 5-10 words","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources","is_known_hoax":true,"hoax_type":"phishing|health misinformation|political|financial scam|or empty"}`), text.slice(0, 150));
   return {
     kind: "Forward", verdict: FWD_VERDICTS.includes(r.verdict) ? r.verdict : "Unverified",
@@ -594,6 +594,18 @@ function ResultCard({ result, meta }) {
           <p className="text-sm text-slate-600">{result.fact_check_sources}</p>
         </div>
       )}
+      <div className="flex flex-col gap-2 border-t border-slate-200 bg-white p-4 sm:flex-row">
+        <button type="button" onClick={shareCorrection}
+          className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700">
+          <Share2 className="h-4 w-4" /> Share this check
+        </button>
+        <button type="button" onClick={async () => {
+          try { await navigator.clipboard.writeText(correction); }
+          catch { window.prompt("Copy this verification summary:", correction); }
+        }} className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+          <Copy className="h-4 w-4" /> Copy Trust Card
+        </button>
+      </div>
       <FeedbackBox className="border-t border-slate-200" itemType={result.kind} title={result.title} verdict={result.verdict}
         options={result.kind === "Forward" ? FWD_VERDICTS : result.kind === "Video" ? [...VERDICTS, ...YT_VERDICTS] : VERDICTS} />
       <div className="border-t border-blue-100 bg-blue-50 p-4">
@@ -1003,12 +1015,52 @@ function CheckForwardView() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
+  const [language, setLanguage] = useState("English");
+  const [voiceLang, setVoiceLang] = useState("en-IN");
+  const [recording, setRecording] = useState(false);
+  const recognitionRef = useRef(null);
   const { push } = useToast();
+
+  const toggleVoice = () => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      push("Voice input unavailable", "Try Chrome or Edge, or paste the transcribed message.");
+      return;
+    }
+    if (recording) {
+      recognitionRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    const recognition = new SpeechRecognition();
+    recognition.lang = voiceLang;
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const spoken = Array.from(event.results).slice(event.resultIndex)
+        .map((item) => item[0]?.transcript || "").join(" ");
+      if (spoken) setText((current) => `${current} ${spoken}`.trim().slice(0, 5000));
+    };
+    recognition.onerror = () => {
+      setRecording(false);
+      push("Voice input stopped", "Check microphone permission and try again.");
+    };
+    recognition.onend = () => setRecording(false);
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setRecording(true);
+    } catch {
+      push("Couldn't start microphone", "Allow microphone access and try again.");
+    }
+  };
+
+  useEffect(() => () => recognitionRef.current?.stop(), []);
 
   const run = async () => {
     if (text.trim().length < 10) return push("Paste a longer message", "We need at least a few words to analyze.");
     setBusy(true); setResult(null);
-    try { setResult(await checkForward(text.trim())); }
+    try { setResult(await checkForward(text.trim(), language)); }
     catch (err) { push("Analysis unavailable", aiMessage(err)); }
     finally { setBusy(false); }
   };
