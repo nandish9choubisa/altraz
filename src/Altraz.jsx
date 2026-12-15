@@ -1175,7 +1175,7 @@ function CheckForwardView() {
     let worker;
     try {
       const Tesseract = await loadTesseract();
-      worker = await Tesseract.createWorker(ocrLanguage, 1, {
+      worker = await Tesseract.createWorker(ocrLanguage.split("+"), 1, {
         logger: (message) => {
           if (message.status === "recognizing text") {
             setOcrProgress(Math.round((message.progress || 0) * 100));
