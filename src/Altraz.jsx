@@ -282,7 +282,7 @@ async function aiJson(prompt, searchQuery) {
 
 const AI_ERRORS = {
   NO_AI_KEY: "The AI service is not configured. Add GROQ_API_KEY as a Cloudflare Worker secret and redeploy.",
-  INVALID_API_KEY: "The AI key was rejected — check the Groq key in VITE_GROQ_KEYS.",
+  INVALID_API_KEY: "The AI key was rejected — check the GROQ_API_KEY Worker secret.",
   RATE_LIMITED: "Too many requests right now. Wait a minute and try again.",
   PARSE_FAILED: "The AI reply couldn't be read. Please try again.",
   MODEL_UNAVAILABLE: "No AI model was available. Please try again.",
@@ -601,7 +601,7 @@ ${result.summary}
 
 Why: ${result.analysis}
 
-Sources: ${result.fact_check_sources || "No source details were returned."}
+Sources: ${result.sources?.length ? result.sources.map((source) => `${source.title || source.url} — ${source.url}`).join("\\n") : (result.fact_check_sources || "No source details were returned.")}
 
 This is an AI-assisted assessment, not a definitive ruling. Please verify important claims before forwarding.`;
   const shareCorrection = async () => {
