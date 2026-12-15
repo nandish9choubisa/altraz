@@ -1,12 +1,9 @@
 /* =============================================================================
-   ALTRAZ — front-end only app (React + Tailwind + lucide-react)
-   No backend, no database, no login. Data lives in the visitor's browser
-   (localStorage), so it runs on any static host.
-
-   AI: Groq + live lookups from Currents news, Wikipedia and Wikinews.
-   Keys are read from environment variables at build time (see .env.example):
-     VITE_GROQ_KEYS     comma-separated Groq keys  (https://console.groq.com/keys)
-     VITE_CURRENTS_KEY  Currents news key          (https://currentsapi.services)
+   ALTRAZ — React + Tailwind application.
+   User preferences and local scan history live in the visitor's browser.
+   Cloudflare Worker proxies provider requests in production so API secrets
+   are not included in the public Vite bundle.
+   Direct VITE_* provider keys are supported only for local development.
    ============================================================================= */
 import React, {
   createContext, useContext, useEffect, useMemo, useRef, useState,
@@ -16,18 +13,42 @@ import {
   ChevronDown, Clock, ExternalLink, Eye, FileText, Globe2, Heart, Info,
   Link2, Menu, MessageCircle, Newspaper, Play, Radar, RotateCcw, Search,
   Settings, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, Sparkles, Star,
-  Target, Users, X, Youtube, Zap,
+  Target, Users, X, Youtube, Zap, Copy, Share2, Mic, MicOff, Camera, ImagePlus,
 } from "lucide-react";
 
 /* ============================================================ 1. CONFIG === */
 const envList = (v) => String(v || "").split(",").map((k) => k.trim()).filter(Boolean);
 const CONFIG = {
-  // Comma-separated list in VITE_GROQ_KEYS (add more keys to multiply capacity).
+  // Local development only; public deployments use the Worker proxy.
   groqKeys: envList(import.meta.env.VITE_GROQ_KEYS),
   groqModels: ["openai/gpt-oss-120b", "qwen/qwen3-32b", "openai/gpt-oss-20b"],
-  // Free Currents news search key (250 searches/day). Optional.
+  // Local development only; production reads the key from the Worker secret.
   currentsKey: import.meta.env.VITE_CURRENTS_KEY || "",
 };
+
+// OCR is loaded only when someone chooses to scan an image, keeping the
+// initial app bundle small. OCR runs in the browser; the image itself is not
+// uploaded to the AI provider.
+let tesseractLoadPromise;
+function loadTesseract() {
+  if (window.Tesseract?.createWorker) return Promise.resolve(window.Tesseract);
+  if (!tesseractLoadPromise) {
+    tesseractLoadPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+      script.async = true;
+      script.onload = () => window.Tesseract?.createWorker
+        ? resolve(window.Tesseract)
+        : reject(new Error("OCR_LIBRARY_UNAVAILABLE"));
+      script.onerror = () => reject(new Error("OCR_LIBRARY_UNAVAILABLE"));
+      document.head.appendChild(script);
+    }).catch((error) => {
+      tesseractLoadPromise = null;
+      throw error;
+    });
+  }
+  return tesseractLoadPromise;
+}
 
 /* ============================================================ 2. HELPERS === */
 const ls = {
@@ -137,6 +158,9 @@ const SEED_VIDEOS = [
 const cooldown = new Map();
 
 function keyPool() {
+  // Public deployments use the same-origin Worker proxy. Direct keys are
+  // supported only for local development when explicitly enabled.
+  if (import.meta.env.VITE_DIRECT_GROQ !== "true") return [null];
   let extra = [];
   try { extra = (localStorage.getItem("altraz_extra_keys") || "").split(",").map((k) => k.trim()).filter(Boolean); } catch {}
   const keys = [...CONFIG.groqKeys, ...extra].filter(Boolean);
@@ -146,13 +170,17 @@ function keyPool() {
 }
 
 async function groqOnce(model, key, prompt) {
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+  const useProxy = !key;
+  const headers = { "Content-Type": "application/json" };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const res = await fetch(useProxy ? "/api/groq" : "https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    headers,
     body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], temperature: 0.4, max_tokens: 8000 }),
   });
   if (!res.ok) {
-    if (res.status === 429) { cooldown.set(key, Date.now() + 60000); throw new Error("RATE_LIMITED"); }
+    if (res.status === 429) { if (key) cooldown.set(key, Date.now() + 60000); throw new Error("RATE_LIMITED"); }
+    if (res.status === 503) throw new Error("NO_AI_KEY");
     if (res.status === 401 || res.status === 403) throw new Error("INVALID_API_KEY");
     if (res.status === 400 || res.status === 404) throw new Error("MODEL_UNAVAILABLE");
     throw new Error("AI_ERROR");
@@ -163,6 +191,13 @@ async function groqOnce(model, key, prompt) {
   return text;
 }
 
+const cleanHttpUrl = (value) => {
+  try {
+    const parsed = new URL(String(value || "").trim());
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.href.replace(/[),.;]+$/, "") : "";
+  } catch { return ""; }
+};
+
 const parseJson = (text = "") => {
   const tries = [text, (text.match(/```(?:json)?\s*([\s\S]*?)```/) || [])[1], (text.match(/\{[\s\S]*\}/) || [])[0]];
   for (const t of tries) { if (!t) continue; try { return JSON.parse(t); } catch {} }
@@ -170,14 +205,18 @@ const parseJson = (text = "") => {
 };
 
 async function currentsSearch(query) {
-  if (!CONFIG.currentsKey) return "";
+  const direct = import.meta.env.VITE_DIRECT_CURRENTS === "true";
+  if (direct && !CONFIG.currentsKey) return "";
   try {
-    const res = await fetch(`https://api.currentsapi.services/v1/search?keywords=${encodeURIComponent(query)}&language=en&page_size=8`,
-      { headers: { Authorization: `Bearer ${CONFIG.currentsKey}` } });
+    const endpoint = direct
+      ? `https://api.currentsapi.services/v1/search?keywords=${encodeURIComponent(query)}&language=en&page_size=8`
+      : `/api/currents?keywords=${encodeURIComponent(String(query || "").slice(0, 200))}`;
+    const headers = direct ? { Authorization: `Bearer ${CONFIG.currentsKey}` } : {};
+    const res = await fetch(endpoint, { headers });
     if (!res.ok) return "";
     const data = await res.json();
     return (data.news || []).filter((a) => a.title)
-      .map((a) => `- ${a.title}${a.description ? `: ${String(a.description).slice(0, 200)}` : ""}`).join("\n");
+      .map((a) => `- ${a.title}${a.description ? `: ${String(a.description).slice(0, 200)}` : ""}${a.url ? `\n  Source URL: ${a.url}` : "\n  Source URL: unavailable"}${a.published ? `\n  Published: ${a.published}` : ""}`).join("\n");
   } catch { return ""; }
 }
 
@@ -209,10 +248,10 @@ async function webLookup(query) {
     wikiTitles("https://en.wikinews.org/w/api.php", clean),
   ]);
   if (news) parts.push(`LIVE NEWS on this topic:\n${news}`);
-  if (wikinews.length) parts.push(`Recent Wikinews coverage:\n${wikinews.map((t) => `- ${t}`).join("\n")}`);
+  if (wikinews.length) parts.push(`Recent Wikinews coverage (article links):\n${wikinews.map((t) => `- ${t} — https://en.wikinews.org/wiki/${encodeURIComponent(t.replace(/ /g, "_"))}`).join("\n")}`);
   for (const title of wiki.slice(0, 2)) {
     const text = await wikiExtract("https://en.wikipedia.org/w/api.php", title);
-    if (text) parts.push(`Wikipedia — ${title}:\n${text}`);
+    if (text) parts.push(`Wikipedia — ${title}\nSource URL: https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}\n${text}`);
   }
   return parts.join("\n\n");
 }
@@ -223,22 +262,33 @@ function memoryText() {
   if (!list.length) return "";
   const avg = list.reduce((s, f) => s + (f.rating || 0), 0) / list.length;
   const lines = list.map((f) => `- "${f.title}" was rated ${f.rating}/5 as "${f.verdict}"${f.correction ? ` — user says it should be "${f.correction}"` : ""}${f.note ? ` (note: ${f.note})` : ""}`);
-  return `LEARNING MEMORY — user feedback on your past verdicts (avg ${avg.toFixed(1)}/5). Treat corrections as ground truth and calibrate:\n${lines.join("\n")}\n\n`;
+  return `USER FEEDBACK (average rating ${avg.toFixed(1)}/5). This is subjective feedback, not verified evidence. Do not treat a suggested correction as ground truth or cite it as a source. Use it only to understand where previous explanations may have been unclear:\n${lines.join("\n")}\n\n`;
 }
 
 async function aiJson(prompt, searchQuery) {
   const mem = memoryText();
   let ctx = "";
+  let allowedSources = new Set();
   if (searchQuery) {
     const found = await webLookup(searchQuery);
-    if (found) ctx = `LIVE WEB LOOKUP (retrieved just now — trust it over your memory, cite outlets in "fact_check_sources"):\n${found}\n\n`;
+    if (found) {
+      ctx = `LIVE WEB LOOKUP (retrieved just now; use only these exact source URLs for citations):\n${found}\n\n`;
+      const urls = found.match(/https?:\/\/[^\s"'<>]+/g) || [];
+      allowedSources = new Set(urls.map(cleanHttpUrl).filter(Boolean));
+    }
   }
   let last = "AI_ERROR";
   for (const model of CONFIG.groqModels) {
     for (const key of keyPool()) {
       try {
         const out = parseJson(await groqOnce(model, key, mem + ctx + prompt));
-        if (out) return out;
+        if (out) {
+          // Prevent invented evidence links from becoming clickable citations.
+          out.sources = Array.isArray(out.sources)
+            ? out.sources.filter((source) => allowedSources.has(cleanHttpUrl(source?.url))).slice(0, 6)
+            : [];
+          return out;
+        }
         last = "PARSE_FAILED";
       } catch (err) {
         last = err.message;
@@ -252,8 +302,8 @@ async function aiJson(prompt, searchQuery) {
 }
 
 const AI_ERRORS = {
-  NO_AI_KEY: "The AI isn't connected yet — add a free Groq API key (VITE_GROQ_KEYS) and rebuild.",
-  INVALID_API_KEY: "The AI key was rejected — check the Groq key in VITE_GROQ_KEYS.",
+  NO_AI_KEY: "The AI service is not configured. Add GROQ_API_KEY as a Cloudflare Worker secret and redeploy.",
+  INVALID_API_KEY: "The AI key was rejected — check the GROQ_API_KEY Worker secret.",
   RATE_LIMITED: "Too many requests right now. Wait a minute and try again.",
   PARSE_FAILED: "The AI reply couldn't be read. Please try again.",
   MODEL_UNAVAILABLE: "No AI model was available. Please try again.",
@@ -264,24 +314,26 @@ const jsonPrompt = (body, shape) => `${body}\n\nRespond with ONLY valid JSON (no
 
 async function checkLink(url) {
   const r = await aiJson(jsonPrompt(
-    `You are a professional fact-checker. A user shared this link: ${url}\nInvestigate the content and its claims. Decide if it is true, false or misleading.`,
-    `{"verdict":"Fake|Misleading|Unverified|Partially True|True","credibility_score":0-100,"title":"the main claim or headline","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources that verify or debunk this"}`), url);
+    `You are a careful fact-checker. A user shared this link: ${url}. The app has not fetched the full page content. Use only evidence included in the live lookup context. Never claim you opened or read the page, and never invent a source, URL, quote or publication date. Do not infer the article content from its URL alone. If available evidence does not establish the claim, return Unverified and explain what is missing. The score reflects strength of available evidence, not a guarantee that the claim is true.`,
+    `{"verdict":"Fake|Misleading|Unverified|Partially True|True","credibility_score":0-100,"title":"the main claim or headline","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"brief source summary","sources":[{"title":"source title","url":"exact URL from live lookup context","published":"date or empty"}]}`), url);
   return {
     kind: "Link", url, verdict: VERDICTS.includes(r.verdict) ? r.verdict : "Unverified",
     credibility_score: clamp(r.credibility_score), title: r.title || url, summary: r.summary || "",
     analysis: r.analysis || "", fact_check_sources: r.fact_check_sources || "",
+    sources: Array.isArray(r.sources) ? r.sources : [],
   };
 }
 
-async function checkForward(text) {
+async function checkForward(text, language = "English") {
   const r = await aiJson(jsonPrompt(
-    `You are a fact-checker specialising in WhatsApp forwards and viral messages. The user received:\n"${text}"\nCheck its claims against fact-checkers, hoax databases and community discussion.`,
-    `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Hoax","credibility_score":0-100,"title":"the main claim in 5-10 words","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources","is_known_hoax":true,"hoax_type":"phishing|health misinformation|political|financial scam|or empty"}`), text.slice(0, 150));
+    `You are a careful fact-checker specialising in forwarded messages. The user received:\n"${text}"\nCheck each factual claim using only available evidence in the live lookup context and your general knowledge, clearly distinguishing the two. Never invent a source, URL, quote or date. If evidence is insufficient or the claim is time-sensitive, use Unverified and say what should be checked. Separate factual accuracy from whether media is AI-generated. Explain the result in ${language}. The score reflects strength of available evidence, not certainty that the claim is true.`,
+    `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Hoax","credibility_score":0-100,"title":"the main claim in 5-10 words","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"brief source summary","sources":[{"title":"source title","url":"exact URL from live lookup context","published":"date or empty"}],"is_known_hoax":true,"hoax_type":"phishing|health misinformation|political|financial scam|or empty"}`), text.slice(0, 150));
   return {
     kind: "Forward", verdict: FWD_VERDICTS.includes(r.verdict) ? r.verdict : "Unverified",
     credibility_score: clamp(r.credibility_score), title: r.title || "Forwarded message", summary: r.summary || "",
     analysis: r.analysis || "", fact_check_sources: r.fact_check_sources || "",
     is_known_hoax: Boolean(r.is_known_hoax), hoax_type: r.hoax_type || "",
+    sources: Array.isArray(r.sources) ? r.sources : [],
   };
 }
 
@@ -289,13 +341,14 @@ async function checkVideo(url, platform) {
   const label = platform === "youtube" ? "YouTube video" : platform === "instagram" ? "Instagram reel"
     : platform === "facebook" ? "Facebook video" : platform === "x" ? "X video" : platform === "tiktok" ? "TikTok video" : "online video";
   const r = await aiJson(jsonPrompt(
-    `You are a fact-checker and scam detector. The user shared this ${label}: ${url}\nInvestigate its claims. Decide if it is true, false, misleading, a scam or clickbait.`,
-    `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Clickbait|Legitimate","credibility_score":0-100,"title":"the main claim of the video","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources"}`), url);
+    `You are a careful fact-checker and scam analyst. The user shared only a URL for this ${label}: ${url}. The app has not watched the video, extracted its frames or obtained its transcript. Do not claim to have inspected media content. Use only relevant information in the live lookup context; if the actual claims cannot be established from available evidence, return Unverified and explain that a transcript or accessible source is needed. Never invent sources, quotes or dates. Factual accuracy is separate from synthetic-media detection.`,
+    `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Clickbait|Legitimate","credibility_score":0-100,"title":"the main claim of the video","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"brief source summary","sources":[{"title":"source title","url":"exact URL from live lookup context","published":"date or empty"}]}`), url);
   const all = [...VERDICTS, ...YT_VERDICTS];
   return {
     kind: "Video", url, platform, verdict: all.includes(r.verdict) ? r.verdict : "Unverified",
     credibility_score: clamp(r.credibility_score), title: r.title || url, summary: r.summary || "",
     analysis: r.analysis || "", fact_check_sources: r.fact_check_sources || "",
+    sources: Array.isArray(r.sources) ? r.sources : [],
   };
 }
 
@@ -561,6 +614,31 @@ function FeedbackBox({ itemType, title, verdict, options = VERDICTS, className =
 /* Shared result card for the three checkers. */
 function ResultCard({ result, meta }) {
   const hoax = result.is_known_hoax;
+  const { push } = useToast();
+  const correction = `Altraz check: ${result.title}
+Result: ${result.verdict}
+
+${result.summary}
+
+Why: ${result.analysis}
+
+Sources: ${result.sources?.length ? result.sources.map((source) => `${source.title || source.url} — ${source.url}`).join("\n") : (result.fact_check_sources || "No source details were returned.")}
+
+This is an AI-assisted assessment, not a definitive ruling. Please verify important claims before forwarding.`;
+  const shareCorrection = async () => {
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: "Altraz verification", text: correction });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(correction);
+        push("Trust Card copied", "You can now share the verification summary.");
+      } else {
+        window.prompt("Copy this verification summary:", correction);
+      }
+    } catch (error) {
+      if (error?.name !== "AbortError") push("Share unavailable", "Use Copy Trust Card instead.");
+    }
+  };
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       {meta && meta.embed}
@@ -588,12 +666,41 @@ function ResultCard({ result, meta }) {
         <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Info className="h-4 w-4 text-slate-400" /> Detailed analysis</h4>
         <p className="whitespace-pre-line text-sm leading-relaxed text-slate-700">{result.analysis}</p>
       </div>
+      {Array.isArray(result.sources) && result.sources.length > 0 && (
+        <div className="space-y-2 border-t border-slate-200 p-5 sm:p-6">
+          <h4 className="text-sm font-semibold text-slate-900">Evidence links from the lookup</h4>
+          <ul className="space-y-2">
+            {result.sources.map((source) => (
+              <li key={source.url} className="flex flex-col gap-0.5 text-sm">
+                <a href={source.url} target="_blank" rel="noopener noreferrer"
+                  className="inline-flex items-start gap-2 font-medium text-blue-700 underline decoration-blue-200 underline-offset-2 hover:text-blue-900">
+                  <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{source.title || source.url}</span>
+                </a>
+                {source.published && <span className="pl-5 text-xs text-slate-500">Published: {source.published}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {result.fact_check_sources && (
         <div className="space-y-1.5 border-t border-slate-200 bg-slate-50 p-5 sm:p-6">
           <h4 className="text-sm font-semibold text-slate-900">Fact-check sources</h4>
           <p className="text-sm text-slate-600">{result.fact_check_sources}</p>
         </div>
       )}
+      <div className="flex flex-col gap-2 border-t border-slate-200 bg-white p-4 sm:flex-row">
+        <button type="button" onClick={shareCorrection}
+          className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700">
+          <Share2 className="h-4 w-4" /> Share this check
+        </button>
+        <button type="button" onClick={async () => {
+          try { await navigator.clipboard.writeText(correction); }
+          catch { window.prompt("Copy this verification summary:", correction); }
+        }} className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+          <Copy className="h-4 w-4" /> Copy Trust Card
+        </button>
+      </div>
       <FeedbackBox className="border-t border-slate-200" itemType={result.kind} title={result.title} verdict={result.verdict}
         options={result.kind === "Forward" ? FWD_VERDICTS : result.kind === "Video" ? [...VERDICTS, ...YT_VERDICTS] : VERDICTS} />
       <div className="border-t border-blue-100 bg-blue-50 p-4">
@@ -1003,12 +1110,102 @@ function CheckForwardView() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
+  const [language, setLanguage] = useState("English");
+  const [voiceLang, setVoiceLang] = useState("en-IN");
+  const [recording, setRecording] = useState(false);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState(0);
+  const [ocrLanguage, setOcrLanguage] = useState("eng");
+  const [imageName, setImageName] = useState("");
+  const recognitionRef = useRef(null);
   const { push } = useToast();
+
+  const toggleVoice = () => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      push("Voice input unavailable", "Try Chrome or Edge, or paste the transcribed message.");
+      return;
+    }
+    if (recording) {
+      recognitionRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    const recognition = new SpeechRecognition();
+    recognition.lang = voiceLang;
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const spoken = Array.from(event.results).slice(event.resultIndex)
+        .map((item) => item[0]?.transcript || "").join(" ");
+      if (spoken) setText((current) => `${current} ${spoken}`.trim().slice(0, 5000));
+    };
+    recognition.onerror = () => {
+      setRecording(false);
+      push("Voice input stopped", "Check microphone permission and try again.");
+    };
+    recognition.onend = () => setRecording(false);
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setRecording(true);
+    } catch {
+      push("Couldn't start microphone", "Allow microphone access and try again.");
+    }
+  };
+
+  useEffect(() => () => recognitionRef.current?.stop(), []);
+
+  const scanImage = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      push("Unsupported file", "Choose a JPG, PNG, WebP or another browser-supported image.");
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      push("Image is too large", "Choose an image smaller than 12 MB.");
+      return;
+    }
+
+    setOcrBusy(true);
+    setOcrProgress(0);
+    setImageName(file.name);
+    let worker;
+    try {
+      const Tesseract = await loadTesseract();
+      worker = await Tesseract.createWorker(ocrLanguage.split("+"), 1, {
+        logger: (message) => {
+          if (message.status === "recognizing text") {
+            setOcrProgress(Math.round((message.progress || 0) * 100));
+          }
+        },
+      });
+      const { data } = await worker.recognize(file);
+      const extracted = String(data?.text || "").replace(/\n{3,}/g, "\n\n").trim();
+      if (extracted.length < 8) {
+        push("No readable text found", "Try a sharper, well-lit photo with the text filling more of the frame.");
+        setImageName("");
+        return;
+      }
+      setText((current) => `${current}${current.trim() ? "\n\n" : ""}${extracted}`.slice(0, 5000));
+      push("Text extracted", "Review the text below, then analyze it with Altraz.");
+    } catch (error) {
+      console.error("Image OCR failed", error);
+      push("Couldn't read this image", "Check your connection and try a clearer image. OCR runs in your browser.");
+      setImageName("");
+    } finally {
+      if (worker) await worker.terminate().catch(() => {});
+      setOcrBusy(false);
+      setOcrProgress(0);
+    }
+  };
 
   const run = async () => {
     if (text.trim().length < 10) return push("Paste a longer message", "We need at least a few words to analyze.");
     setBusy(true); setResult(null);
-    try { setResult(await checkForward(text.trim())); }
+    try { setResult(await checkForward(text.trim(), language)); }
     catch (err) { push("Analysis unavailable", aiMessage(err)); }
     finally { setBusy(false); }
   };
@@ -1021,9 +1218,51 @@ function CheckForwardView() {
       <Steps step={busy ? 1 : result ? 2 : 0} />
       <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
         <label className="flex items-center gap-2 text-sm font-medium text-slate-800"><MessageCircle className="h-4 w-4 text-emerald-600" /> Paste the forwarded message</label>
+        <div className="rounded-xl border border-dashed border-emerald-300 bg-emerald-50/60 p-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-semibold text-slate-800">Scan a screenshot or printed message</p>
+              <p className="mt-0.5 text-xs text-slate-500">Take a photo with your phone camera or choose an image. Text is extracted on your device.</p>
+            </div>
+            <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">
+              {ocrBusy ? <Search className="h-4 w-4 animate-pulse" /> : <Camera className="h-4 w-4" />}
+              {ocrBusy ? `Reading ${ocrProgress}%` : "Use camera / upload"}
+              <input type="file" accept="image/*" capture="environment" className="sr-only"
+                onChange={scanImage} disabled={ocrBusy || busy} />
+            </label>
+          </div>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <label className="text-xs font-medium text-slate-600">Image text language
+              <select value={ocrLanguage} onChange={(e) => setOcrLanguage(e.target.value)} disabled={ocrBusy}
+                className={`${inputCls} mt-1 h-9 sm:w-48`}>
+                <option value="eng">English</option>
+                <option value="eng+hin">English + Hindi</option>
+              </select>
+            </label>
+            {imageName && <span className="truncate text-xs text-slate-500">Last image: {imageName}</span>}
+          </div>
+          {ocrBusy && <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-emerald-100"><div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${ocrProgress}%` }} /></div>}
+        </div>
         <textarea value={text} onChange={(e) => setText(e.target.value.slice(0, 5000))} placeholder="Paste the full text of the forward you received..."
           className="min-h-[160px] w-full resize-y rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-400 focus:outline-none" />
-        <div className="flex justify-between text-xs text-slate-500"><span>Your message is never stored.</span><span>{text.length} / 5000</span></div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="text-xs font-medium text-slate-600">Result language
+            <select value={language} onChange={(e) => setLanguage(e.target.value)} className={`${inputCls} mt-1 h-10`}>
+              <option>English</option><option>Hindi</option>
+            </select>
+          </label>
+          <label className="text-xs font-medium text-slate-600">Voice input
+            <select value={voiceLang} onChange={(e) => setVoiceLang(e.target.value)} className={`${inputCls} mt-1 h-10`}>
+              <option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option>
+            </select>
+          </label>
+        </div>
+        <button type="button" onClick={toggleVoice} disabled={busy}
+          className={`inline-flex w-full items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold transition-colors ${recording ? "border-red-300 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"}`}>
+          {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+          {recording ? "Stop voice input" : "Speak a forwarded message"}
+        </button>
+        <div className="flex justify-between text-xs text-slate-500"><span>Not saved to Altraz history. Sent to the AI provider for analysis.</span><span>{text.length} / 5000</span></div>
         <Btn size="lg" className="w-full gap-2 rounded-xl" style={{ backgroundColor: "#059669" }} onClick={run} disabled={busy || text.trim().length < 10}>
           {busy ? <Search className="h-4 w-4 animate-pulse" /> : <ShieldCheck className="h-4 w-4" />}{busy ? "Analyzing..." : "Analyze message"}
         </Btn>
@@ -1082,7 +1321,7 @@ function CheckVideoView() {
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6">
       <PageHead icon={Sparkles} tint="border-purple-200 bg-purple-50 text-purple-600" title="Video truth checker"
-        text="Paste any video link — YouTube, Instagram, Facebook, X or TikTok. Our AI checks whether it's real, fake or just plain sus." />
+        text="Paste a video link to check for related claims and available context. Altraz does not watch the video or certify whether its audio or visuals are synthetic." />
       <div className="flex flex-wrap justify-center gap-2">
         {VIDEO_TABS.map((p) => (
           <button key={p.id} onClick={() => setPicked(p.id === picked ? null : p.id)}
