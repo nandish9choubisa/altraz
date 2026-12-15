@@ -60,6 +60,8 @@ The Worker exposes only two same-origin endpoints: `POST /api/groq` and `GET /ap
 
 - Scan forwarded text, links and supported social-video URLs.
 - Browser speech-to-text for the forward checker where the browser supports the Web Speech API.
+- Phone-camera capture and image upload for screenshots, followed by on-device English or Hindi OCR using Tesseract.js.
+- Extracted text is shown for review before the user submits it for AI analysis; the image itself is not sent to the AI provider.
 - English and Hindi output selection for forwarded-message analysis.
 - Copy or share a Trust Card summary.
 - Local scan preferences and history stored in the visitor's browser.
@@ -68,6 +70,7 @@ The Worker exposes only two same-origin endpoints: `POST /api/groq` and `GET /ap
 
 - The app does not read private WhatsApp chats. Users submit content themselves.
 - Speech recognition is provided by the browser and may rely on that browser's speech service.
+- Image OCR runs in the browser using Tesseract.js loaded on demand from jsDelivr; the first OCR use requires an internet connection to load the OCR library and language data. Image pixels are processed locally, but the extracted text is sent to the configured AI provider only when the user submits it for analysis.
 - AI assessments can be wrong. "Unverified" means there is not enough available evidence to make a reliable call.
 - Video URL analysis does not itself prove that video or audio is synthetic. Factual verification and deepfake detection are different tasks.
 - User preferences and scan data are stored locally in the browser in this version; clearing browser storage removes them.
