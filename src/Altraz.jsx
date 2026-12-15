@@ -294,23 +294,25 @@ const jsonPrompt = (body, shape) => `${body}\n\nRespond with ONLY valid JSON (no
 async function checkLink(url) {
   const r = await aiJson(jsonPrompt(
     `You are a careful fact-checker. A user shared this link: ${url}. The app has not fetched the full page content. Use only evidence included in the live lookup context. Never claim you opened or read the page, and never invent a source, URL, quote or publication date. Do not infer the article content from its URL alone. If available evidence does not establish the claim, return Unverified and explain what is missing. The score reflects strength of available evidence, not a guarantee that the claim is true.`,
-    `{"verdict":"Fake|Misleading|Unverified|Partially True|True","credibility_score":0-100,"title":"the main claim or headline","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources that verify or debunk this"}`), url);
+    `{"verdict":"Fake|Misleading|Unverified|Partially True|True","credibility_score":0-100,"title":"the main claim or headline","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"brief source summary","sources":[{"title":"source title","url":"exact URL from live lookup context","published":"date or empty"}]}`), url);
   return {
     kind: "Link", url, verdict: VERDICTS.includes(r.verdict) ? r.verdict : "Unverified",
     credibility_score: clamp(r.credibility_score), title: r.title || url, summary: r.summary || "",
     analysis: r.analysis || "", fact_check_sources: r.fact_check_sources || "",
+    sources: Array.isArray(r.sources) ? r.sources : [],
   };
 }
 
 async function checkForward(text, language = "English") {
   const r = await aiJson(jsonPrompt(
     `You are a careful fact-checker specialising in forwarded messages. The user received:\n"${text}"\nCheck each factual claim using only available evidence in the live lookup context and your general knowledge, clearly distinguishing the two. Never invent a source, URL, quote or date. If evidence is insufficient or the claim is time-sensitive, use Unverified and say what should be checked. Separate factual accuracy from whether media is AI-generated. Explain the result in ${language}. The score reflects strength of available evidence, not certainty that the claim is true.`,
-    `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Hoax","credibility_score":0-100,"title":"the main claim in 5-10 words","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources","is_known_hoax":true,"hoax_type":"phishing|health misinformation|political|financial scam|or empty"}`), text.slice(0, 150));
+    `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Hoax","credibility_score":0-100,"title":"the main claim in 5-10 words","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"brief source summary","sources":[{"title":"source title","url":"exact URL from live lookup context","published":"date or empty"}],"is_known_hoax":true,"hoax_type":"phishing|health misinformation|political|financial scam|or empty"}`), text.slice(0, 150));
   return {
     kind: "Forward", verdict: FWD_VERDICTS.includes(r.verdict) ? r.verdict : "Unverified",
     credibility_score: clamp(r.credibility_score), title: r.title || "Forwarded message", summary: r.summary || "",
     analysis: r.analysis || "", fact_check_sources: r.fact_check_sources || "",
     is_known_hoax: Boolean(r.is_known_hoax), hoax_type: r.hoax_type || "",
+    sources: Array.isArray(r.sources) ? r.sources : [],
   };
 }
 
@@ -319,12 +321,13 @@ async function checkVideo(url, platform) {
     : platform === "facebook" ? "Facebook video" : platform === "x" ? "X video" : platform === "tiktok" ? "TikTok video" : "online video";
   const r = await aiJson(jsonPrompt(
     `You are a careful fact-checker and scam analyst. The user shared only a URL for this ${label}: ${url}. The app has not watched the video, extracted its frames or obtained its transcript. Do not claim to have inspected media content. Use only relevant information in the live lookup context; if the actual claims cannot be established from available evidence, return Unverified and explain that a transcript or accessible source is needed. Never invent sources, quotes or dates. Factual accuracy is separate from synthetic-media detection.`,
-    `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Clickbait|Legitimate","credibility_score":0-100,"title":"the main claim of the video","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources"}`), url);
+    `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Clickbait|Legitimate","credibility_score":0-100,"title":"the main claim of the video","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"brief source summary","sources":[{"title":"source title","url":"exact URL from live lookup context","published":"date or empty"}]}`), url);
   const all = [...VERDICTS, ...YT_VERDICTS];
   return {
     kind: "Video", url, platform, verdict: all.includes(r.verdict) ? r.verdict : "Unverified",
     credibility_score: clamp(r.credibility_score), title: r.title || url, summary: r.summary || "",
     analysis: r.analysis || "", fact_check_sources: r.fact_check_sources || "",
+    sources: Array.isArray(r.sources) ? r.sources : [],
   };
 }
 
@@ -642,6 +645,23 @@ This is an AI-assisted assessment, not a definitive ruling. Please verify import
         <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Info className="h-4 w-4 text-slate-400" /> Detailed analysis</h4>
         <p className="whitespace-pre-line text-sm leading-relaxed text-slate-700">{result.analysis}</p>
       </div>
+      {Array.isArray(result.sources) && result.sources.length > 0 && (
+        <div className="space-y-2 border-t border-slate-200 p-5 sm:p-6">
+          <h4 className="text-sm font-semibold text-slate-900">Evidence links from the lookup</h4>
+          <ul className="space-y-2">
+            {result.sources.map((source) => (
+              <li key={source.url} className="flex flex-col gap-0.5 text-sm">
+                <a href={source.url} target="_blank" rel="noopener noreferrer"
+                  className="inline-flex items-start gap-2 font-medium text-blue-700 underline decoration-blue-200 underline-offset-2 hover:text-blue-900">
+                  <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{source.title || source.url}</span>
+                </a>
+                {source.published && <span className="pl-5 text-xs text-slate-500">Published: {source.published}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {result.fact_check_sources && (
         <div className="space-y-1.5 border-t border-slate-200 bg-slate-50 p-5 sm:p-6">
           <h4 className="text-sm font-semibold text-slate-900">Fact-check sources</h4>
