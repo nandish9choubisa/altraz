@@ -540,6 +540,32 @@ function SourceTicker() {
   );
 }
 
+function MobileNav({ active, go }) {
+  const items = [
+    ["feed", "Home", Newspaper],
+    ["video", "Video", Play],
+    ["forward", "Speak", Mic],
+    ["link", "Link", Link2],
+    ["profile", "You", Shield],
+  ];
+  return (
+    <nav className="mobile-app-nav fixed inset-x-0 bottom-0 z-50 border-t border-slate-200 bg-white/95 shadow-[0_-6px_24px_rgba(15,23,42,0.06)] backdrop-blur md:hidden" aria-label="Mobile navigation">
+      <div className="mx-auto flex max-w-xl items-center justify-around px-1 pt-1.5">
+        {items.map(([key, label, Icon]) => {
+          const selected = active === key;
+          return (
+            <button key={key} type="button" onClick={() => go(key)} aria-current={selected ? "page" : undefined}
+              className={`flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-semibold transition-colors ${selected ? "text-emerald-700" : "text-slate-500 hover:text-slate-900"}`}>
+              <Icon className={`h-5 w-5 ${selected ? "stroke-[2.5]" : ""}`} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
 function BackToTop() {
   const [show, setShow] = useState(false);
   useEffect(() => {
@@ -551,7 +577,7 @@ function BackToTop() {
   if (!show) return null;
   return (
     <button onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })} aria-label="Back to top"
-      className="fixed bottom-6 right-6 z-40 flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-lg hover:-translate-y-0.5 hover:bg-slate-50">
+      className="fixed bottom-20 right-4 z-40 flex h-11 w-11 md:bottom-6 md:right-6 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-lg hover:-translate-y-0.5 hover:bg-slate-50">
       <ArrowUp className="h-5 w-5" />
     </button>
   );
@@ -782,10 +808,83 @@ function ScanControl({ buttonLabel, tint, onRun, countLabel }) {
 }
 
 /* ============================================================ 9. VIEWS === */
-function Feed({ go }) {
+function Feed({ go, onVoiceSubmit }) {
   const { articles, addArticles } = useStore();
   const [tab, setTab] = useState("All");
   const [filters, setFilters] = useState({ platform: "All", verdict: "All", region: "All", search: "" });
+  const { push } = useToast();
+  const [voiceLang, setVoiceLang] = useState("en-IN");
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceText, setVoiceText] = useState("");
+  const [voiceInterim, setVoiceInterim] = useState("");
+  const voiceRecognitionRef = useRef(null);
+  const voiceFinalRef = useRef("");
+
+  const startVoice = () => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      push("Voice input unavailable", "Your browser does not support speech recognition. Try Chrome or Edge.");
+      return;
+    }
+    const recognition = new SpeechRecognition();
+    recognition.lang = voiceLang;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    voiceFinalRef.current = "";
+    setVoiceText("");
+    setVoiceInterim("");
+    recognition.onresult = (event) => {
+      let added = "";
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const item = event.results[i];
+        const spoken = item[0]?.transcript?.trim();
+        if (!spoken) continue;
+        if (item.isFinal) added += `${spoken} `;
+        else interim += `${spoken} `;
+      }
+      if (added.trim()) {
+        voiceFinalRef.current = `${voiceFinalRef.current} ${added}`.trim().slice(0, 5000);
+        setVoiceText(voiceFinalRef.current);
+      }
+      setVoiceInterim(interim.trim());
+    };
+    recognition.onerror = (event) => {
+      setVoiceListening(false);
+      setVoiceInterim("");
+      push("Microphone unavailable", event.error === "not-allowed"
+        ? "Allow microphone access in your browser, then try again."
+        : "Voice recognition stopped. You can still paste the message.");
+    };
+    recognition.onend = () => {
+      setVoiceListening(false);
+      setVoiceInterim("");
+      setVoiceText(voiceFinalRef.current);
+    };
+    voiceRecognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setVoiceListening(true);
+    } catch {
+      setVoiceListening(false);
+      push("Couldn't start microphone", "Allow microphone access and try again.");
+    }
+  };
+
+  const stopVoice = () => {
+    voiceRecognitionRef.current?.stop();
+    setVoiceListening(false);
+    setVoiceInterim("");
+    setVoiceText(voiceFinalRef.current);
+  };
+  const clearVoice = () => {
+    voiceRecognitionRef.current?.stop();
+    voiceFinalRef.current = "";
+    setVoiceText("");
+    setVoiceInterim("");
+    setVoiceListening(false);
+  };
+  useEffect(() => () => voiceRecognitionRef.current?.stop(), []);
 
   const counts = useMemo(() => {
     const c = { total: articles.length, Fake: 0, Misleading: 0, Unverified: 0 };
@@ -846,7 +945,47 @@ function Feed({ go }) {
         </div>
       </div>
 
-      <div className="overflow-x-auto border-b border-slate-200">
+      <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-6">
+        <section aria-label="Speak to check a forwarded message" className="flex flex-col gap-3 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 to-white p-3 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${voiceListening ? "bg-red-100 text-red-600" : "bg-emerald-100 text-emerald-700"}`}>
+              {voiceListening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-slate-900">Speak to check</p>
+              <p className="text-xs leading-relaxed text-slate-600">Read a suspicious forward aloud. Review the transcript before analysis.</p>
+              {voiceListening && <p className="mt-1 text-xs font-semibold text-red-600">Listening… {voiceInterim || "speak naturally, then tap Stop."}</p>}
+              {!voiceListening && voiceText && <p className="mt-1 line-clamp-2 text-xs text-slate-700">“{voiceText}”</p>}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+            <select aria-label="Speech language" value={voiceLang} onChange={(e) => setVoiceLang(e.target.value)}
+              className="h-10 min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 text-xs text-slate-700 sm:flex-none">
+              <option value="en-IN">English (India)</option>
+              <option value="hi-IN">Hindi</option>
+            </select>
+            <button type="button" onClick={voiceListening ? stopVoice : startVoice}
+              className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-semibold transition-colors ${voiceListening ? "bg-red-600 text-white hover:bg-red-700" : "bg-emerald-700 text-white hover:bg-emerald-800"}`}>
+              {voiceListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              {voiceListening ? "Stop" : "Speak"}
+            </button>
+            {voiceText.trim() && !voiceListening && (
+              <>
+                <button type="button" onClick={() => onVoiceSubmit?.(voiceText.trim())}
+                  className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-700">
+                  <ShieldCheck className="h-4 w-4" /> Use transcript
+                </button>
+                <button type="button" onClick={clearVoice} aria-label="Clear voice transcript"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50">
+                  <X className="h-4 w-4" />
+                </button>
+              </>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <div className="category-scroller overflow-x-auto border-b border-slate-200">
         <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-2">
           {["All", ...CATEGORIES].map((cat) => (
             <button key={cat} onClick={() => setTab(cat)}
@@ -1106,8 +1245,8 @@ function VerifyLinkView() {
   );
 }
 
-function CheckForwardView() {
-  const [text, setText] = useState("");
+function CheckForwardView({ initialText = "", onDraftConsumed }) {
+  const [text, setText] = useState(initialText);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
   const [language, setLanguage] = useState("English");
@@ -1154,7 +1293,10 @@ function CheckForwardView() {
     }
   };
 
-  useEffect(() => () => recognitionRef.current?.stop(), []);
+  useEffect(() => {
+    if (initialText) onDraftConsumed?.();
+    return () => recognitionRef.current?.stop();
+  }, []);
 
   const scanImage = async (event) => {
     const file = event.target.files?.[0];
@@ -1257,11 +1399,14 @@ function CheckForwardView() {
             </select>
           </label>
         </div>
-        <button type="button" onClick={toggleVoice} disabled={busy}
-          className={`inline-flex w-full items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold transition-colors ${recording ? "border-red-300 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"}`}>
-          {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-          {recording ? "Stop voice input" : "Speak a forwarded message"}
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={toggleVoice} disabled={busy}
+            className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors ${recording ? "border-red-300 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"}`}>
+            {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            {recording ? "Stop voice input" : "Speak message"}
+          </button>
+          <p className="text-xs leading-relaxed text-slate-500">Voice is transcribed by your browser. Check the text before submitting.</p>
+        </div>
         <div className="flex justify-between text-xs text-slate-500"><span>Not saved to Altraz history. Sent to the AI provider for analysis.</span><span>{text.length} / 5000</span></div>
         <Btn size="lg" className="w-full gap-2 rounded-xl" style={{ backgroundColor: "#059669" }} onClick={run} disabled={busy || text.trim().length < 10}>
           {busy ? <Search className="h-4 w-4 animate-pulse" /> : <ShieldCheck className="h-4 w-4" />}{busy ? "Analyzing..." : "Analyze message"}
@@ -1616,6 +1761,7 @@ export default function Altraz({ initial = "feed" }) {
   const [route, setRoute] = useState(initial);
   const [articleId, setArticleId] = useState(null);
   const [menu, setMenu] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState("");
   const [toasts, setToasts] = useState([]);
 
   const push = (title, description) => {
@@ -1647,7 +1793,7 @@ export default function Altraz({ initial = "feed" }) {
             <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
               <button onClick={() => go("feed")} className="flex shrink-0 items-center gap-2.5">
                 <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500"><ShieldAlert className="h-5 w-5 text-white" /></span>
-                <span className="hidden text-left sm:block">
+                <span className="block text-left">
                   <span className="block text-base font-bold leading-none">Altraz</span>
                   <span className="block text-[10px] leading-none text-slate-500">Misinformation Scanner</span>
                 </span>
@@ -1680,12 +1826,12 @@ export default function Altraz({ initial = "feed" }) {
             )}
           </header>
 
-          <main className="flex-1">
-            {route === "feed" && <Feed go={go} />}
+          <main className="flex-1 pb-20 md:pb-0">
+            {route === "feed" && <Feed go={go} onVoiceSubmit={(transcript) => { setVoiceDraft(transcript); go("forward"); }} />}
             {route === "article" && <ArticlePage id={articleId} go={go} />}
             {route === "scams" && <Scams />}
             {route === "video" && <CheckVideoView />}
-            {route === "forward" && <CheckForwardView />}
+            {route === "forward" && <CheckForwardView initialText={voiceDraft} onDraftConsumed={() => setVoiceDraft("")} />}
             {route === "link" && <VerifyLinkView />}
             {route === "profile" && <Profile />}
             {route === "about" && <About />}
@@ -1693,8 +1839,9 @@ export default function Altraz({ initial = "feed" }) {
           </main>
 
           <BackToTop />
+          <MobileNav active={active} go={go} />
 
-          <footer className="mt-auto border-t border-slate-200">
+          <footer className="mt-auto mb-16 border-t border-slate-200 md:mb-0">
             <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 py-4 text-xs text-slate-500 sm:flex-row sm:px-6">
               <span>© 2026 Altraz · Actively tested by real users</span>
               <div className="flex items-center gap-4">
@@ -1705,7 +1852,7 @@ export default function Altraz({ initial = "feed" }) {
           </footer>
         </div>
 
-        <div className="fixed bottom-0 right-0 z-[100] flex w-full max-w-sm flex-col gap-2 p-4">
+        <div className="fixed bottom-16 right-0 z-[100] flex w-full max-w-sm flex-col gap-2 p-4 md:bottom-0">
           {toasts.map((t) => (
             <div key={t.id} className="flex items-start gap-2 rounded-xl border border-slate-700 bg-slate-900 p-4 text-white shadow-lg">
               <div className="flex-1">

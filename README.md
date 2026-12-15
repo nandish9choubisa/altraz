@@ -70,7 +70,9 @@ The Worker exposes only two same-origin endpoints: `POST /api/groq` and `GET /ap
 ## Features
 
 - Scan forwarded text, links and supported social-video URLs.
-- Browser speech-to-text for the forward checker where the browser supports the Web Speech API.
+- Browser speech-to-text from a compact microphone panel on the home page and from the forward checker, where the browser supports the Web Speech API.
+- Mobile-first bottom navigation, larger touch targets and safe-area spacing for phone layouts.
+- Installable PWA app shell with offline loading for the cached interface and static assets. AI/news requests still require an internet connection.
 - Phone-camera capture and image upload for screenshots, followed by on-device English or Hindi OCR using Tesseract.js.
 - Extracted text is shown for review before the user submits it for AI analysis; the image itself is not sent to the AI provider.
 - English and Hindi output selection for forwarded-message analysis.
