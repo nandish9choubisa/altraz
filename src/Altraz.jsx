@@ -275,7 +275,7 @@ const jsonPrompt = (body, shape) => `${body}\n\nRespond with ONLY valid JSON (no
 
 async function checkLink(url) {
   const r = await aiJson(jsonPrompt(
-    `You are a professional fact-checker. A user shared this link: ${url}\nInvestigate the content and its claims. Decide if it is true, false or misleading.`,
+    `You are a careful fact-checker. A user shared this link: ${url}. The app has not fetched the full page content. Use only evidence included in the live lookup context. Never claim you opened or read the page, and never invent a source, URL, quote or publication date. Do not infer the article content from its URL alone. If available evidence does not establish the claim, return Unverified and explain what is missing. The score reflects strength of available evidence, not a guarantee that the claim is true.`,
     `{"verdict":"Fake|Misleading|Unverified|Partially True|True","credibility_score":0-100,"title":"the main claim or headline","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources that verify or debunk this"}`), url);
   return {
     kind: "Link", url, verdict: VERDICTS.includes(r.verdict) ? r.verdict : "Unverified",
@@ -286,7 +286,7 @@ async function checkLink(url) {
 
 async function checkForward(text, language = "English") {
   const r = await aiJson(jsonPrompt(
-    `You are a careful fact-checker specialising in forwarded messages. The user received:\n"${text}"\nCheck the claims using available evidence. Do not invent sources or imply that you opened a link you could not access. If evidence is insufficient, use Unverified. Separate factual accuracy from whether media is AI-generated. Explain the result in ${language}.`,
+    `You are a careful fact-checker specialising in forwarded messages. The user received:\n"${text}"\nCheck each factual claim using only available evidence in the live lookup context and your general knowledge, clearly distinguishing the two. Never invent a source, URL, quote or date. If evidence is insufficient or the claim is time-sensitive, use Unverified and say what should be checked. Separate factual accuracy from whether media is AI-generated. Explain the result in ${language}. The score reflects strength of available evidence, not certainty that the claim is true.`,
     `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Hoax","credibility_score":0-100,"title":"the main claim in 5-10 words","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources","is_known_hoax":true,"hoax_type":"phishing|health misinformation|political|financial scam|or empty"}`), text.slice(0, 150));
   return {
     kind: "Forward", verdict: FWD_VERDICTS.includes(r.verdict) ? r.verdict : "Unverified",
@@ -300,7 +300,7 @@ async function checkVideo(url, platform) {
   const label = platform === "youtube" ? "YouTube video" : platform === "instagram" ? "Instagram reel"
     : platform === "facebook" ? "Facebook video" : platform === "x" ? "X video" : platform === "tiktok" ? "TikTok video" : "online video";
   const r = await aiJson(jsonPrompt(
-    `You are a fact-checker and scam detector. The user shared this ${label}: ${url}\nInvestigate its claims. Decide if it is true, false, misleading, a scam or clickbait.`,
+    `You are a careful fact-checker and scam analyst. The user shared only a URL for this ${label}: ${url}. The app has not watched the video, extracted its frames or obtained its transcript. Do not claim to have inspected media content. Use only relevant information in the live lookup context; if the actual claims cannot be established from available evidence, return Unverified and explain that a transcript or accessible source is needed. Never invent sources, quotes or dates. Factual accuracy is separate from synthetic-media detection.`,
     `{"verdict":"Fake|Misleading|Unverified|Partially True|True|Scam|Clickbait|Legitimate","credibility_score":0-100,"title":"the main claim of the video","summary":"1-2 sentences","analysis":"3-4 sentences with evidence","fact_check_sources":"sources"}`), url);
   const all = [...VERDICTS, ...YT_VERDICTS];
   return {
@@ -1128,7 +1128,7 @@ function CheckForwardView() {
           {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
           {recording ? "Stop voice input" : "Speak a forwarded message"}
         </button>
-        <div className="flex justify-between text-xs text-slate-500"><span>Your message is never stored.</span><span>{text.length} / 5000</span></div>
+        <div className="flex justify-between text-xs text-slate-500"><span>Not saved to Altraz history. Sent to the AI provider for analysis.</span><span>{text.length} / 5000</span></div>
         <Btn size="lg" className="w-full gap-2 rounded-xl" style={{ backgroundColor: "#059669" }} onClick={run} disabled={busy || text.trim().length < 10}>
           {busy ? <Search className="h-4 w-4 animate-pulse" /> : <ShieldCheck className="h-4 w-4" />}{busy ? "Analyzing..." : "Analyze message"}
         </Btn>
@@ -1187,7 +1187,7 @@ function CheckVideoView() {
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6">
       <PageHead icon={Sparkles} tint="border-purple-200 bg-purple-50 text-purple-600" title="Video truth checker"
-        text="Paste any video link — YouTube, Instagram, Facebook, X or TikTok. Our AI checks whether it's real, fake or just plain sus." />
+        text="Paste a video link to check for related claims and available context. Altraz does not watch the video or certify whether its audio or visuals are synthetic." />
       <div className="flex flex-wrap justify-center gap-2">
         {VIDEO_TABS.map((p) => (
           <button key={p.id} onClick={() => setPicked(p.id === picked ? null : p.id)}
