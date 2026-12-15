@@ -52,7 +52,7 @@ The app uses a same-origin Worker proxy for Groq and Currents, so provider crede
    npx wrangler deploy
    ```
 
-The Worker exposes only two same-origin endpoints: `POST /api/groq` and `GET /api/currents`. The Groq proxy allows only the model IDs used by the app, validates request shape and limits request size and output tokens.
+The Worker exposes only two same-origin endpoints: `POST /api/groq` and `GET /api/currents`. The Groq proxy allows only the model IDs used by the app, validates request shape and limits request size and output tokens. **Before sharing the deployment publicly, add a Cloudflare rate-limiting rule for `/api/groq`** so a public endpoint cannot exhaust your provider quota. The Worker validates and caps requests but does not yet enforce per-user quotas.
 
 ## Features
 
