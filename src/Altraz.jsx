@@ -137,6 +137,9 @@ const SEED_VIDEOS = [
 const cooldown = new Map();
 
 function keyPool() {
+  // Public deployments use the same-origin Worker proxy. Direct keys are
+  // supported only for local development when explicitly enabled.
+  if (import.meta.env.VITE_DIRECT_GROQ !== "true") return [null];
   let extra = [];
   try { extra = (localStorage.getItem("altraz_extra_keys") || "").split(",").map((k) => k.trim()).filter(Boolean); } catch {}
   const keys = [...CONFIG.groqKeys, ...extra].filter(Boolean);
@@ -146,13 +149,17 @@ function keyPool() {
 }
 
 async function groqOnce(model, key, prompt) {
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+  const useProxy = !key;
+  const headers = { "Content-Type": "application/json" };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const res = await fetch(useProxy ? "/api/groq" : "https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    headers,
     body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], temperature: 0.4, max_tokens: 8000 }),
   });
   if (!res.ok) {
-    if (res.status === 429) { cooldown.set(key, Date.now() + 60000); throw new Error("RATE_LIMITED"); }
+    if (res.status === 429) { if (key) cooldown.set(key, Date.now() + 60000); throw new Error("RATE_LIMITED"); }
+    if (res.status === 503) throw new Error("NO_AI_KEY");
     if (res.status === 401 || res.status === 403) throw new Error("INVALID_API_KEY");
     if (res.status === 400 || res.status === 404) throw new Error("MODEL_UNAVAILABLE");
     throw new Error("AI_ERROR");
@@ -170,10 +177,14 @@ const parseJson = (text = "") => {
 };
 
 async function currentsSearch(query) {
-  if (!CONFIG.currentsKey) return "";
+  const direct = import.meta.env.VITE_DIRECT_CURRENTS === "true";
+  if (direct && !CONFIG.currentsKey) return "";
   try {
-    const res = await fetch(`https://api.currentsapi.services/v1/search?keywords=${encodeURIComponent(query)}&language=en&page_size=8`,
-      { headers: { Authorization: `Bearer ${CONFIG.currentsKey}` } });
+    const endpoint = direct
+      ? `https://api.currentsapi.services/v1/search?keywords=${encodeURIComponent(query)}&language=en&page_size=8`
+      : `/api/currents?keywords=${encodeURIComponent(String(query || "").slice(0, 200))}`;
+    const headers = direct ? { Authorization: `Bearer ${CONFIG.currentsKey}` } : {};
+    const res = await fetch(endpoint, { headers });
     if (!res.ok) return "";
     const data = await res.json();
     return (data.news || []).filter((a) => a.title)
@@ -252,7 +263,7 @@ async function aiJson(prompt, searchQuery) {
 }
 
 const AI_ERRORS = {
-  NO_AI_KEY: "The AI isn't connected yet — add a free Groq API key (VITE_GROQ_KEYS) and rebuild.",
+  NO_AI_KEY: "The AI service is not configured. Add GROQ_API_KEY as a Cloudflare Worker secret and redeploy.",
   INVALID_API_KEY: "The AI key was rejected — check the Groq key in VITE_GROQ_KEYS.",
   RATE_LIMITED: "Too many requests right now. Wait a minute and try again.",
   PARSE_FAILED: "The AI reply couldn't be read. Please try again.",
