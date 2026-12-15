@@ -1,9 +1,54 @@
 {
   "name": "Altraz — AI Misinformation Scanner",
   "short_name": "Altraz",
+  "description": "Check suspicious forwards, links and videos with Altraz, an AI-assisted misinformation scanner.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui",
+    "browser"
+  ],
   "background_color": "#ffffff",
-  "theme_color": "#0ea5e9",
-  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+  "theme_color": "#0f766e",
+  "categories": [
+    "news",
+    "education",
+    "utilities"
+  ],
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Check a forwarded message",
+      "short_name": "Check forward",
+      "url": "/check-forward",
+      "icons": [
+        {
+          "src": "/favicon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    },
+    {
+      "name": "Check a video",
+      "short_name": "Check video",
+      "url": "/check-video",
+      "icons": [
+        {
+          "src": "/favicon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    }
+  ]
 }
