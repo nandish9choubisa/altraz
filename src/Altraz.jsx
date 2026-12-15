@@ -13,7 +13,7 @@ import {
   ChevronDown, Clock, ExternalLink, Eye, FileText, Globe2, Heart, Info,
   Link2, Menu, MessageCircle, Newspaper, Play, Radar, RotateCcw, Search,
   Settings, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, Sparkles, Star,
-  Target, Users, X, Youtube, Zap, Copy, Share2, Mic, MicOff,
+  Target, Users, X, Youtube, Zap, Copy, Share2, Mic, MicOff, Camera, ImagePlus,
 } from "lucide-react";
 
 /* ============================================================ 1. CONFIG === */
@@ -25,6 +25,30 @@ const CONFIG = {
   // Local development only; production reads the key from the Worker secret.
   currentsKey: import.meta.env.VITE_CURRENTS_KEY || "",
 };
+
+// OCR is loaded only when someone chooses to scan an image, keeping the
+// initial app bundle small. OCR runs in the browser; the image itself is not
+// uploaded to the AI provider.
+let tesseractLoadPromise;
+function loadTesseract() {
+  if (window.Tesseract?.createWorker) return Promise.resolve(window.Tesseract);
+  if (!tesseractLoadPromise) {
+    tesseractLoadPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+      script.async = true;
+      script.onload = () => window.Tesseract?.createWorker
+        ? resolve(window.Tesseract)
+        : reject(new Error("OCR_LIBRARY_UNAVAILABLE"));
+      script.onerror = () => reject(new Error("OCR_LIBRARY_UNAVAILABLE"));
+      document.head.appendChild(script);
+    }).catch((error) => {
+      tesseractLoadPromise = null;
+      throw error;
+    });
+  }
+  return tesseractLoadPromise;
+}
 
 /* ============================================================ 2. HELPERS === */
 const ls = {
@@ -1089,6 +1113,10 @@ function CheckForwardView() {
   const [language, setLanguage] = useState("English");
   const [voiceLang, setVoiceLang] = useState("en-IN");
   const [recording, setRecording] = useState(false);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState(0);
+  const [ocrLanguage, setOcrLanguage] = useState("eng");
+  const [imageName, setImageName] = useState("");
   const recognitionRef = useRef(null);
   const { push } = useToast();
 
@@ -1128,6 +1156,52 @@ function CheckForwardView() {
 
   useEffect(() => () => recognitionRef.current?.stop(), []);
 
+  const scanImage = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      push("Unsupported file", "Choose a JPG, PNG, WebP or another browser-supported image.");
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      push("Image is too large", "Choose an image smaller than 12 MB.");
+      return;
+    }
+
+    setOcrBusy(true);
+    setOcrProgress(0);
+    setImageName(file.name);
+    let worker;
+    try {
+      const Tesseract = await loadTesseract();
+      worker = await Tesseract.createWorker(ocrLanguage, 1, {
+        logger: (message) => {
+          if (message.status === "recognizing text") {
+            setOcrProgress(Math.round((message.progress || 0) * 100));
+          }
+        },
+      });
+      const { data } = await worker.recognize(file);
+      const extracted = String(data?.text || "").replace(/\n{3,}/g, "\n\n").trim();
+      if (extracted.length < 8) {
+        push("No readable text found", "Try a sharper, well-lit photo with the text filling more of the frame.");
+        setImageName("");
+        return;
+      }
+      setText((current) => `${current}${current.trim() ? "\n\n" : ""}${extracted}`.slice(0, 5000));
+      push("Text extracted", "Review the text below, then analyze it with Altraz.");
+    } catch (error) {
+      console.error("Image OCR failed", error);
+      push("Couldn't read this image", "Check your connection and try a clearer image. OCR runs in your browser.");
+      setImageName("");
+    } finally {
+      if (worker) await worker.terminate().catch(() => {});
+      setOcrBusy(false);
+      setOcrProgress(0);
+    }
+  };
+
   const run = async () => {
     if (text.trim().length < 10) return push("Paste a longer message", "We need at least a few words to analyze.");
     setBusy(true); setResult(null);
@@ -1144,6 +1218,31 @@ function CheckForwardView() {
       <Steps step={busy ? 1 : result ? 2 : 0} />
       <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
         <label className="flex items-center gap-2 text-sm font-medium text-slate-800"><MessageCircle className="h-4 w-4 text-emerald-600" /> Paste the forwarded message</label>
+        <div className="rounded-xl border border-dashed border-emerald-300 bg-emerald-50/60 p-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-semibold text-slate-800">Scan a screenshot or printed message</p>
+              <p className="mt-0.5 text-xs text-slate-500">Take a photo with your phone camera or choose an image. Text is extracted on your device.</p>
+            </div>
+            <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">
+              {ocrBusy ? <Search className="h-4 w-4 animate-pulse" /> : <Camera className="h-4 w-4" />}
+              {ocrBusy ? `Reading ${ocrProgress}%` : "Use camera / upload"}
+              <input type="file" accept="image/*" capture="environment" className="sr-only"
+                onChange={scanImage} disabled={ocrBusy || busy} />
+            </label>
+          </div>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <label className="text-xs font-medium text-slate-600">Image text language
+              <select value={ocrLanguage} onChange={(e) => setOcrLanguage(e.target.value)} disabled={ocrBusy}
+                className={`${inputCls} mt-1 h-9 sm:w-48`}>
+                <option value="eng">English</option>
+                <option value="eng+hin">English + Hindi</option>
+              </select>
+            </label>
+            {imageName && <span className="truncate text-xs text-slate-500">Last image: {imageName}</span>}
+          </div>
+          {ocrBusy && <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-emerald-100"><div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${ocrProgress}%` }} /></div>}
+        </div>
         <textarea value={text} onChange={(e) => setText(e.target.value.slice(0, 5000))} placeholder="Paste the full text of the forward you received..."
           className="min-h-[160px] w-full resize-y rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-400 focus:outline-none" />
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
