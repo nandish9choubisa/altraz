@@ -188,7 +188,7 @@ async function currentsSearch(query) {
     if (!res.ok) return "";
     const data = await res.json();
     return (data.news || []).filter((a) => a.title)
-      .map((a) => `- ${a.title}${a.description ? `: ${String(a.description).slice(0, 200)}` : ""}`).join("\n");
+      .map((a) => `- ${a.title}${a.description ? `: ${String(a.description).slice(0, 200)}` : ""}${a.url ? `\n  Source URL: ${a.url}` : "\n  Source URL: unavailable"}${a.published ? `\n  Published: ${a.published}` : ""}`).join("\n");
   } catch { return ""; }
 }
 
@@ -220,10 +220,10 @@ async function webLookup(query) {
     wikiTitles("https://en.wikinews.org/w/api.php", clean),
   ]);
   if (news) parts.push(`LIVE NEWS on this topic:\n${news}`);
-  if (wikinews.length) parts.push(`Recent Wikinews coverage:\n${wikinews.map((t) => `- ${t}`).join("\n")}`);
+  if (wikinews.length) parts.push(`Recent Wikinews coverage (article links):\n${wikinews.map((t) => `- ${t} — https://en.wikinews.org/wiki/${encodeURIComponent(t.replace(/ /g, "_"))}`).join("\n")}`);
   for (const title of wiki.slice(0, 2)) {
     const text = await wikiExtract("https://en.wikipedia.org/w/api.php", title);
-    if (text) parts.push(`Wikipedia — ${title}:\n${text}`);
+    if (text) parts.push(`Wikipedia — ${title}\nSource URL: https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}\n${text}`);
   }
   return parts.join("\n\n");
 }
@@ -234,7 +234,7 @@ function memoryText() {
   if (!list.length) return "";
   const avg = list.reduce((s, f) => s + (f.rating || 0), 0) / list.length;
   const lines = list.map((f) => `- "${f.title}" was rated ${f.rating}/5 as "${f.verdict}"${f.correction ? ` — user says it should be "${f.correction}"` : ""}${f.note ? ` (note: ${f.note})` : ""}`);
-  return `LEARNING MEMORY — user feedback on your past verdicts (avg ${avg.toFixed(1)}/5). Treat corrections as ground truth and calibrate:\n${lines.join("\n")}\n\n`;
+  return `USER FEEDBACK (average rating ${avg.toFixed(1)}/5). This is subjective feedback, not verified evidence. Do not treat a suggested correction as ground truth or cite it as a source. Use it only to understand where previous explanations may have been unclear:\n${lines.join("\n")}\n\n`;
 }
 
 async function aiJson(prompt, searchQuery) {
