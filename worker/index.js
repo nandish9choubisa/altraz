@@ -109,6 +109,8 @@ export default {
       }
     }
 
+    if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
+
     return env.ASSETS.fetch(request);
   },
 };
