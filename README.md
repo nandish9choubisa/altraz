@@ -26,6 +26,17 @@ VITE_CURRENTS_KEY=your_local_currents_key
 npm run build
 ```
 
+## Automatic deployment from GitHub
+
+The GitHub Actions workflow builds every push and deploys to Cloudflare after a successful push to `main`, provided both repository secrets are configured:
+
+- `CLOUDFLARE_API_TOKEN`: Create an account API token in Cloudflare with **Edit Cloudflare Workers** permission, scoped to the account that owns the `altraz` Worker.
+- `CLOUDFLARE_ACCOUNT_ID`: The Cloudflare account ID for that same account.
+
+Add both under GitHub repository **Settings → Secrets and variables → Actions → New repository secret**. Do not commit either value to this repository. Then open **Actions → Build and deploy Altraz** and choose **Re-run all jobs** on the latest run, or push a new commit to `main`.
+
+If either secret is missing, the build still passes but the deploy step is intentionally skipped. The workflow displays a warning explaining what to configure.
+
 ## Cloudflare Workers deployment (recommended)
 
 The app uses a same-origin Worker proxy for Groq and Currents, so provider credentials stay on the server.
