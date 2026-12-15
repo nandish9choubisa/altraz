@@ -1,12 +1,9 @@
 /* =============================================================================
-   ALTRAZ — front-end only app (React + Tailwind + lucide-react)
-   No backend, no database, no login. Data lives in the visitor's browser
-   (localStorage), so it runs on any static host.
-
-   AI: Groq + live lookups from Currents news, Wikipedia and Wikinews.
-   Keys are read from environment variables at build time (see .env.example):
-     VITE_GROQ_KEYS     comma-separated Groq keys  (https://console.groq.com/keys)
-     VITE_CURRENTS_KEY  Currents news key          (https://currentsapi.services)
+   ALTRAZ — React + Tailwind application.
+   User preferences and local scan history live in the visitor's browser.
+   Cloudflare Worker proxies provider requests in production so API secrets
+   are not included in the public Vite bundle.
+   Direct VITE_* provider keys are supported only for local development.
    ============================================================================= */
 import React, {
   createContext, useContext, useEffect, useMemo, useRef, useState,
@@ -22,10 +19,10 @@ import {
 /* ============================================================ 1. CONFIG === */
 const envList = (v) => String(v || "").split(",").map((k) => k.trim()).filter(Boolean);
 const CONFIG = {
-  // Comma-separated list in VITE_GROQ_KEYS (add more keys to multiply capacity).
+  // Local development only; public deployments use the Worker proxy.
   groqKeys: envList(import.meta.env.VITE_GROQ_KEYS),
   groqModels: ["openai/gpt-oss-120b", "qwen/qwen3-32b", "openai/gpt-oss-20b"],
-  // Free Currents news search key (250 searches/day). Optional.
+  // Local development only; production reads the key from the Worker secret.
   currentsKey: import.meta.env.VITE_CURRENTS_KEY || "",
 };
 
@@ -601,7 +598,7 @@ ${result.summary}
 
 Why: ${result.analysis}
 
-Sources: ${result.sources?.length ? result.sources.map((source) => `${source.title || source.url} — ${source.url}`).join("\\n") : (result.fact_check_sources || "No source details were returned.")}
+Sources: ${result.sources?.length ? result.sources.map((source) => `${source.title || source.url} — ${source.url}`).join("\n") : (result.fact_check_sources || "No source details were returned.")}
 
 This is an AI-assisted assessment, not a definitive ruling. Please verify important claims before forwarding.`;
   const shareCorrection = async () => {
