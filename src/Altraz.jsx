@@ -561,6 +561,31 @@ function FeedbackBox({ itemType, title, verdict, options = VERDICTS, className =
 /* Shared result card for the three checkers. */
 function ResultCard({ result, meta }) {
   const hoax = result.is_known_hoax;
+  const { push } = useToast();
+  const correction = `Altraz check: ${result.title}
+Result: ${result.verdict}
+
+${result.summary}
+
+Why: ${result.analysis}
+
+Sources: ${result.fact_check_sources || "No source details were returned."}
+
+This is an AI-assisted assessment, not a definitive ruling. Please verify important claims before forwarding.`;
+  const shareCorrection = async () => {
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: "Altraz verification", text: correction });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(correction);
+        push("Trust Card copied", "You can now share the verification summary.");
+      } else {
+        window.prompt("Copy this verification summary:", correction);
+      }
+    } catch (error) {
+      if (error?.name !== "AbortError") push("Share unavailable", "Use Copy Trust Card instead.");
+    }
+  };
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       {meta && meta.embed}
@@ -1075,6 +1100,23 @@ function CheckForwardView() {
         <label className="flex items-center gap-2 text-sm font-medium text-slate-800"><MessageCircle className="h-4 w-4 text-emerald-600" /> Paste the forwarded message</label>
         <textarea value={text} onChange={(e) => setText(e.target.value.slice(0, 5000))} placeholder="Paste the full text of the forward you received..."
           className="min-h-[160px] w-full resize-y rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-400 focus:outline-none" />
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="text-xs font-medium text-slate-600">Result language
+            <select value={language} onChange={(e) => setLanguage(e.target.value)} className={`${inputCls} mt-1 h-10`}>
+              <option>English</option><option>Hindi</option>
+            </select>
+          </label>
+          <label className="text-xs font-medium text-slate-600">Voice input
+            <select value={voiceLang} onChange={(e) => setVoiceLang(e.target.value)} className={`${inputCls} mt-1 h-10`}>
+              <option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option>
+            </select>
+          </label>
+        </div>
+        <button type="button" onClick={toggleVoice} disabled={busy}
+          className={`inline-flex w-full items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold transition-colors ${recording ? "border-red-300 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"}`}>
+          {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+          {recording ? "Stop voice input" : "Speak a forwarded message"}
+        </button>
         <div className="flex justify-between text-xs text-slate-500"><span>Your message is never stored.</span><span>{text.length} / 5000</span></div>
         <Btn size="lg" className="w-full gap-2 rounded-xl" style={{ backgroundColor: "#059669" }} onClick={run} disabled={busy || text.trim().length < 10}>
           {busy ? <Search className="h-4 w-4 animate-pulse" /> : <ShieldCheck className="h-4 w-4" />}{busy ? "Analyzing..." : "Analyze message"}
