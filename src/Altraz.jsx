@@ -170,6 +170,13 @@ async function groqOnce(model, key, prompt) {
   return text;
 }
 
+const cleanHttpUrl = (value) => {
+  try {
+    const parsed = new URL(String(value || "").trim());
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.href.replace(/[),.;]+$/, "") : "";
+  } catch { return ""; }
+};
+
 const parseJson = (text = "") => {
   const tries = [text, (text.match(/```(?:json)?\s*([\s\S]*?)```/) || [])[1], (text.match(/\{[\s\S]*\}/) || [])[0]];
   for (const t of tries) { if (!t) continue; try { return JSON.parse(t); } catch {} }
@@ -240,16 +247,27 @@ function memoryText() {
 async function aiJson(prompt, searchQuery) {
   const mem = memoryText();
   let ctx = "";
+  let allowedSources = new Set();
   if (searchQuery) {
     const found = await webLookup(searchQuery);
-    if (found) ctx = `LIVE WEB LOOKUP (retrieved just now — trust it over your memory, cite outlets in "fact_check_sources"):\n${found}\n\n`;
+    if (found) {
+      ctx = `LIVE WEB LOOKUP (retrieved just now; use only these exact source URLs for citations):\n${found}\n\n`;
+      const urls = found.match(/https?:\/\/[^\s"'<>]+/g) || [];
+      allowedSources = new Set(urls.map(cleanHttpUrl).filter(Boolean));
+    }
   }
   let last = "AI_ERROR";
   for (const model of CONFIG.groqModels) {
     for (const key of keyPool()) {
       try {
         const out = parseJson(await groqOnce(model, key, mem + ctx + prompt));
-        if (out) return out;
+        if (out) {
+          // Prevent invented evidence links from becoming clickable citations.
+          out.sources = Array.isArray(out.sources)
+            ? out.sources.filter((source) => allowedSources.has(cleanHttpUrl(source?.url))).slice(0, 6)
+            : [];
+          return out;
+        }
         last = "PARSE_FAILED";
       } catch (err) {
         last = err.message;
